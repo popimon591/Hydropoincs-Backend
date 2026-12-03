@@ -12,6 +12,12 @@ irrigation_type = [
     ('Tower', 'Hyroponics_Tower')
 ]
 
+device_operation_types = [
+    ('MONITOR', 'Monitor'),
+    ('CONTROL', 'Control'),
+]
+
+
 
 class Device(models.Model):
     user = models.ForeignKey(
@@ -23,10 +29,113 @@ class Device(models.Model):
     device_name = models.CharField(max_length=100)
     location = models.CharField(max_length=100, blank=True, null=True)
     type = models.CharField(max_length=50, choices=irrigation_type, default='Hydroponics_water')
+    operation_type = models.CharField(max_length=50, choices=device_operation_types, default='MONITOR')
+    desired_state = models.CharField(max_length=10,default='OFF', null=True)
+    reported_state = models.CharField(max_length=10,default='OFF', null=True)
+    api_key_hash = models.CharField(max_length=128, blank=True, default="")
+    is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
+   
+
 
     def __str__(self):
         return f"{self.device_name} ({self.device_id})"
+
+
+class DeviceCommand(models.Model):
+    class State(models.TextChoices):
+        ON = "ON", "On"
+        OFF = "OFF", "Off"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        SUCCESS = "SUCCESS", "Success"
+        FAILED = "FAILED", "Failed"
+
+    component = models.ForeignKey(
+        "DeviceComponent",
+        on_delete=models.CASCADE,
+        related_name="commands",
+    )
+    idempotency_key = models.UUIDField(blank=True, null=True, unique=True)
+    state = models.CharField(max_length=3, choices=State.choices)
+    status = models.CharField(
+        max_length=10,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    reported_state = models.CharField(
+        max_length=3,
+        choices=State.choices,
+        blank=True,
+        null=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    claimed_at = models.DateTimeField(blank=True, null=True)
+    acknowledged_at = models.DateTimeField(blank=True, null=True)
+    error_message = models.TextField(blank=True, default="")
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        indexes = [
+            models.Index(fields=["status", "claimed_at", "created_at"]),
+        ]
+
+
+class DeviceComponent(models.Model):
+    class State(models.TextChoices):
+        ON = "ON", "On"
+        OFF = "OFF", "Off"
+
+    class CommandStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        SUCCESS = "SUCCESS", "Success"
+        FAILED = "FAILED", "Failed"
+
+    device = models.ForeignKey(
+        Device,
+        on_delete=models.CASCADE,
+        related_name="components",
+    )
+    component_name = models.CharField(max_length=100)
+    desired_state = models.CharField(
+        max_length=3,
+        choices=State.choices,
+        default=State.OFF,
+    )
+    reported_state = models.CharField(
+        max_length=3,
+        choices=State.choices,
+        blank=True,
+        null=True,
+    )
+    command_status = models.CharField(
+        max_length=10,
+        choices=CommandStatus.choices,
+        blank=True,
+        null=True,
+    )
+    command_created_at = models.DateTimeField(blank=True, null=True)
+    acknowledged_at = models.DateTimeField(blank=True, null=True)
+    latest_command = models.ForeignKey(
+        "DeviceCommand",
+        on_delete=models.SET_NULL,
+        related_name="+",
+        blank=True,
+        null=True,
+    )
+
+    class Meta:
+        ordering = ["component_name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["device", "component_name"],
+                name="unique_component_name_per_device",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.device.device_name} - {self.component_name}"
 
 
 class CurrentSensorData(models.Model):

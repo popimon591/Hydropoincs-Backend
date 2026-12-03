@@ -54,6 +54,28 @@ def normalize_phone_number(raw_phone_number):
     return e164, phone_country
 
 
+def find_user_by_phone(phone, *only_fields):
+    def find(candidate):
+        users = CustomUser.objects.filter(phone=candidate)
+        if only_fields:
+            users = users.only(*only_fields)
+        return users.first()
+
+    user = find(phone)
+    if user:
+        return user
+
+    parsed = phonenumbers.parse(phone, None)
+    default_region = (getattr(settings, "DEFAULT_PHONE_REGION", "") or "").upper()
+    if phonenumbers.region_code_for_number(parsed) != default_region:
+        return None
+
+    national_number = phonenumbers.national_significant_number(parsed)
+    if national_number == phone:
+        return None
+    return find(national_number)
+
+
 def create_auth_tokens(user):
     refresh = RefreshToken.for_user(user)
     return {
@@ -161,7 +183,7 @@ class LoginSendOTPSerializer(serializers.Serializer):
     def validate_phone_number(self, value):
         normalized, _ = normalize_phone_number(value)
         started_at = perf_counter()
-        user = CustomUser.objects.filter(phone=normalized).only("is_active").first()
+        user = find_user_by_phone(normalized, "is_active")
         logger.info(
             "auth_timing operation=login_preflight_lookup duration_ms=%.2f",
             (perf_counter() - started_at) * 1000,
@@ -195,10 +217,8 @@ class LoginVerifyOTPSerializer(serializers.Serializer):
             expected_phone=attrs["phone_number"],
         )
         started_at = perf_counter()
-        user = (
-            CustomUser.objects.filter(phone=attrs["phone_number"])
-            .only("is_active", "id", "full_name", "phone")
-            .first()
+        user = find_user_by_phone(
+            attrs["phone_number"], "is_active", "id", "full_name", "phone"
         )
         logger.info(
             "auth_timing operation=login_verification_user_lookup duration_ms=%.2f",

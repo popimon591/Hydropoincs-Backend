@@ -10,16 +10,62 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
+import ipaddress
 import os
+import socket
 from datetime import timedelta
 from pathlib import Path
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 
 from dotenv import load_dotenv
+
+#Environment varible decalartion 
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 load_dotenv(BASE_DIR.parent / ".env")
+
+
+def _get_instance_private_ip():
+    metadata_token_url = "http://169.254.169.254/latest/api/token"
+    metadata_ip_url = "http://169.254.169.254/latest/meta-data/local-ipv4"
+    try:
+        token_request = Request(
+            metadata_token_url,
+            data=b"",
+            headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
+            method="PUT",
+        )
+        with urlopen(token_request, timeout=1) as response:
+            token = response.read().decode().strip()
+        ip_request = Request(
+            metadata_ip_url,
+            headers={"X-aws-ec2-metadata-token": token},
+        )
+        with urlopen(ip_request, timeout=1) as response:
+            instance_ip = ipaddress.ip_address(response.read().decode().strip())
+        if instance_ip.version == 4 and instance_ip.is_private:
+            return str(instance_ip)
+    except (OSError, ValueError, URLError):
+        pass
+
+    try:
+        addresses = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except OSError as error:
+        raise RuntimeError("Unable to determine the instance private IP") from error
+
+    for address in addresses:
+        instance_ip = ipaddress.ip_address(address[4][0])
+        if (
+            instance_ip.version == 4
+            and instance_ip.is_private
+            and not instance_ip.is_loopback
+        ):
+            return str(instance_ip)
+
+    raise RuntimeError("Unable to determine the instance private IP")
 
 
 # Quick-start development settings - unsuitable for production
@@ -38,9 +84,27 @@ ALLOWED_HOSTS = [
     for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",")
     if host.strip()
 ]
+if not DEBUG and not ALLOWED_HOSTS:
+    raise ValueError("DJANGO_ALLOWED_HOSTS must be set when DJANGO_DEBUG is false")
+if not DEBUG and "*" in ALLOWED_HOSTS:
+    raise ValueError("DJANGO_ALLOWED_HOSTS must not contain '*' in production")
+if not DEBUG:
+    instance_ip = _get_instance_private_ip()
+    if instance_ip not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(instance_ip)
 if not ALLOWED_HOSTS and DEBUG:
-    ALLOWED_HOSTS = ["localhost", "127.0.0.1", "192.168.1.11", "10.214.42.124","*"]
-
+    ALLOWED_HOSTS = [
+    "leafcode-dev.ap-south-2.elasticbeanstalk.com",
+    ".ap-south-2.elasticbeanstalk.com",
+    "localhost",
+    "127.0.0.1",
+    "0.0.0.0",
+    "192.168.1.4",
+    "192.168.1.8",
+    "172.20.10.2",
+    "10.214.42.124",
+    '*',  # temporary — remove before production!
+]
 
 # Application definition
 
@@ -55,6 +119,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "sensor",
     "user",
+    "storages"
 ]
 
 MIDDLEWARE = [
@@ -148,14 +213,47 @@ USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
+#AWS Configurations 
+AWS_Access_Key_ID = os.environ.get("AWS_Access_Key_ID")
+AWS_Secret_Access_Key = os.environ.get("AWS_Secret_Access_Key")
+AWS_S3_REGION_NAME = "ap-south-2"
+
+AWS_STORAGE_BUCKET_NAME = "lcode-s3-deploy-bucket"
+
+
+#STORAGES = {
+#    "default": {
+#        "BACKEND": "django.core.files.storage.FileSystemStorage",
+#    },
+#   "staticfiles": {
+##        "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+ #   },
+#}
+
+
 STORAGES = {
+    # Media file (image) management
     "default": {
-        "BACKEND": "django.core.files.storage.FileSystemStorage",
+        "BACKEND": "storages.backends.s3boto3.S3Boto3Storage",
+        "OPTIONS": {
+            "location": "media",
+        },
     },
+
+    # CSS and JS file management
     "staticfiles": {
-        "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+        "BACKEND": "storages.backends.s3boto3.S3StaticStorage",
+        "OPTIONS": {
+            "location": "static",
+        },
     },
 }
+
+
+#
+AWS_S3_CUSTOM_DOMAIN = f"{AWS_STORAGE_BUCKET_NAME}.s3.{AWS_S3_REGION_NAME}.amazonaws.com"
+AWS_S3_FILE_OVERWRITE = False
+
 
 # Default primary key field type
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -188,7 +286,13 @@ CORS_ALLOW_CREDENTIALS = True
 # Production Security
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_HOST = os.environ.get("SECURE_SSL_HOST") or None
     SECURE_SSL_REDIRECT = os.environ.get("SECURE_SSL_REDIRECT", "False").lower() == "true"
+    if not SECURE_SSL_REDIRECT:
+        raise ValueError("SECURE_SSL_REDIRECT must be true when DJANGO_DEBUG is false")
+    SECURE_REDIRECT_EXEMPT = [r"^health/$"]
+    if not FIREBASE_PROJECT_ID:
+        raise ValueError("FIREBASE_PROJECT_ID must be set when DJANGO_DEBUG is false")
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_HSTS_SECONDS = 31536000
@@ -200,6 +304,13 @@ if not DEBUG:
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
     for origin in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
+if not DEBUG and not CORS_ALLOWED_ORIGINS:
+    raise ValueError("CORS_ALLOWED_ORIGINS must be set when DJANGO_DEBUG is false")
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",")
     if origin.strip()
 ]
 if not CORS_ALLOWED_ORIGINS and DEBUG:

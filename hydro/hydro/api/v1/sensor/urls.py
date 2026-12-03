@@ -4,8 +4,15 @@ from . import views
 urlpatterns = [
     # IoT Ingestion
     path("sensorreading/", views.CurrentSensorView.as_view(), name="ingest-telemetry"),
-    #frondend
-    
+    # Frontend
+    path("controldevices/list/", views.ControlDeviceListView.as_view(), name="control-device-list"),
+    path("monitordevices/list/", views.MonitorDeviceListView.as_view(), name="monitor-device-list"),
+    path("controldevices/<str:device_id>/", views.SensorDashboardView.as_view(), name="control-device-detail"),
+    path("controldevices/<str:device_id>/components/", views.ControlComponentStatusView.as_view(), name="control-component-status"),
+    path("controldevices/<str:device_id>/control/", views.DeviceControlView.as_view(), name="device-control"),
+    # ESP32 command transport
+    path("iot/<str:device_id>/commands/pending/", views.PendingDeviceCommandView.as_view(), name="pending-device-command"),
+    path("iot/<str:device_id>/commands/<int:command_id>/ack/", views.DeviceCommandAcknowledgementView.as_view(), name="acknowledge-device-command"),
     # Dashboards & Lists
     path("devices/<str:device_id>/live/", views.SensorDataView.as_view(), name="device-live-dashboard"),
     path("home/", views.HomeView.as_view(), name="user-home-summary"),
